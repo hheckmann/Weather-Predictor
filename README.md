@@ -1,2 +1,3 @@
 # Weather-Predictor
-// staring the read me doc
+// Weather prediction algorithm based of NOAA data
+// 
