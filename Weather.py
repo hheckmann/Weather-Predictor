@@ -47,7 +47,7 @@ def make_features(weather: pd.DataFrame) -> pd.DataFrame:
         lambda values: values.expanding().mean()
     )
     features["day_of_year_avg"] = temp_max.groupby(
-        temp_max.index.dayofyear
+        temp_max.index.day_of_year
     ).transform(lambda values: values.expanding().mean())
     return features
 
