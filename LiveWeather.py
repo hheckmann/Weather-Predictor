@@ -2,6 +2,7 @@ import argparse
 import logging
 import sqlite3
 import time
+import webbrowser
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -10,8 +11,14 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 from sklearn.linear_model import Ridge
-from sklearn.metrics import r2_score
 
+from LiveDashboard import (
+    DASHBOARD_PAGE,
+    MIN_ONLINE_TRAINING_DAYS,
+    Metrics,
+    calculate_metrics,
+    create_dashboard,
+)
 from Weather import DATA_FILE, PREDICTORS, load_weather, make_features, make_training_data
 
 
@@ -22,7 +29,6 @@ STATION_ID = "KOAK"
 LOCAL_TIMEZONE = ZoneInfo("America/Los_Angeles")
 POLL_INTERVAL_MINUTES = 60
 OBSERVATION_LOOKBACK_DAYS = 7
-MIN_ONLINE_TRAINING_DAYS = 30
 DATABASE_FILE = Path(__file__).with_name("live_weather.sqlite3")
 ONLINE_PREDICTORS = [
     "nws_forecast_high",
@@ -203,18 +209,18 @@ def load_completed_predictions(path: Path, today: date) -> pd.DataFrame:
 
 def score_line(samples: pd.DataFrame, prediction_column: str) -> str:
     samples = samples.dropna(subset=["actual_high", prediction_column])
-    count = len(samples)
-    if count < 2 or samples["actual_high"].nunique() < 2:
-        return f"n={count}, r/R2 not available yet"
-    actual = samples["actual_high"]
-    predicted = samples[prediction_column]
-    pearson_r = actual.corr(predicted)
-    r_squared = r2_score(actual, predicted)
-    return f"n={count}, r={pearson_r:.3f}, R2={r_squared:.3f}"
+    metrics = calculate_metrics(
+        samples["actual_high"], samples[prediction_column]
+    )
+    if metrics["r"] is None or metrics["r2"] is None:
+        return f"n={metrics['n']}, r/R2 not available yet"
+    return (
+        f"n={metrics['n']}, r={metrics['r']:.3f}, "
+        f"R2={metrics['r2']:.3f}"
+    )
 
 
-def print_comparison(path: Path, today: date, training_count: int) -> None:
-    completed = load_completed_predictions(path, today)
+def print_comparison(completed: pd.DataFrame, training_count: int) -> None:
     if completed.empty:
         print("Comparison scores: waiting for the first forecast day to complete.")
         print(
@@ -244,6 +250,8 @@ def run_poll(
     database_path: Path,
     historical_weather: pd.DataFrame,
     historical_model: Ridge,
+    historical_holdout: Metrics,
+    historical_date_range: str,
 ) -> None:
     now_utc = datetime.now(timezone.utc)
     now_local = now_utc.astimezone(LOCAL_TIMEZONE)
@@ -359,17 +367,47 @@ def run_poll(
         f"online ML "
         f"{f'{online_prediction:.1f} F' if online_prediction is not None else 'warming up'}"
     )
-    print_comparison(database_path, today, len(online_training))
+    completed = load_completed_predictions(database_path, today)
+    print_comparison(completed, len(online_training))
+    _, dashboard_page = create_dashboard(
+        historical_holdout,
+        historical_date_range,
+        completed,
+        len(online_training),
+    )
+    print(f"Dashboard refreshed: {dashboard_page}")
 
 
-def train_historical_model(path: Path) -> tuple[pd.DataFrame, Ridge]:
+def train_historical_model(
+    path: Path,
+) -> tuple[pd.DataFrame, Ridge, Metrics, str]:
     weather = load_weather(path)
     training = make_training_data(weather, make_features(weather))
-    if training.empty:
-        raise ValueError(f"Not enough consecutive weather data in {path} to train.")
+    if len(training) < 2:
+        raise ValueError(
+            f"Not enough consecutive weather data in {path} for a holdout."
+        )
+
+    split_index = max(1, min(int(len(training) * 0.8), len(training) - 1))
+    holdout_model = Ridge(alpha=0.1)
+    holdout_model.fit(
+        training.iloc[:split_index][PREDICTORS],
+        training.iloc[:split_index]["target"],
+    )
+    holdout_actual = training.iloc[split_index:]["target"]
+    holdout_prediction = pd.Series(
+        holdout_model.predict(training.iloc[split_index:][PREDICTORS]),
+        index=holdout_actual.index,
+    )
+    holdout_metrics = calculate_metrics(holdout_actual, holdout_prediction)
+    holdout_date_range = (
+        f"{holdout_actual.index.min().date()} to "
+        f"{holdout_actual.index.max().date()}"
+    )
+
     model = Ridge(alpha=0.1)
     model.fit(training[PREDICTORS], training["target"])
-    return weather, model
+    return weather, model, holdout_metrics, holdout_date_range
 
 
 def main() -> None:
@@ -399,12 +437,23 @@ def main() -> None:
         action="store_true",
         help="Poll once instead of continuing on the hourly schedule",
     )
+    parser.add_argument(
+        "--no-open-dashboard",
+        action="store_true",
+        help="Do not automatically open the live dashboard page",
+    )
     args = parser.parse_args()
     if args.interval_minutes < 1:
         parser.error("--interval-minutes must be at least 1")
 
     initialize_database(args.database)
-    historical_weather, historical_model = train_historical_model(args.history)
+    (
+        historical_weather,
+        historical_model,
+        historical_holdout,
+        historical_date_range,
+    ) = train_historical_model(args.history)
+    dashboard_opened = False
     with requests.Session() as session:
         session.headers.update(
             {
@@ -422,7 +471,20 @@ def main() -> None:
                     args.database,
                     historical_weather,
                     historical_model,
+                    historical_holdout,
+                    historical_date_range,
                 )
+                if (
+                    not args.once
+                    and not args.no_open_dashboard
+                    and not dashboard_opened
+                ):
+                    if not webbrowser.open(DASHBOARD_PAGE.resolve().as_uri()):
+                        logging.warning(
+                            "Could not open the dashboard automatically; open %s",
+                            DASHBOARD_PAGE,
+                        )
+                    dashboard_opened = True
             except requests.RequestException:
                 if args.once:
                     raise

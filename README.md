@@ -28,15 +28,26 @@ for Oakland International Airport every hour. It stores daily high/low
 summaries from hourly observations and the latest pre-day NWS forecast in
 `live_weather.sqlite3`, then compares the historical CSV model with a Ridge
 model retrained from the stored NWS forecast/observation pairs. The online
-model starts forecasting after it has 30 completed training days. Pearson r
-and R2 are reported on the same completed dates for both models.
+model starts forecasting after it has 30 completed training days. The live
+dashboard keeps the historical model and NWS-updating model in separate,
+clearly labeled sections. Once both models have completed forecasts, their
+Pearson r, R2, MAE, and RMSE use exactly the same target dates. Until then, the
+historical section shows its fixed chronological holdout and the live section
+shows its warm-up status.
 
 ```powershell
 python LiveWeather.py
 ```
 
-Keep the process running to collect hourly updates; press Ctrl+C to stop it.
-Use `python LiveWeather.py --once` to make a single API poll, or
-`--interval-minutes 60` to set the polling cadence. The API collector needs an
-internet connection; the existing historical model continues to use
-`localweather.csv`.
+The command opens `weather_comparison_dashboard.html`; keep the process running
+to collect hourly updates. The page reloads its chart image every minute, and
+the image and metrics are regenerated after each successful API poll. The
+dashboard includes same-date actual-vs-predicted highs and a 7-day rolling
+absolute-error comparison. Press Ctrl+C to stop collection.
+
+Use `python LiveWeather.py --once` to make a single API poll and generate
+`weather_comparison_dashboard.png` and `weather_comparison_dashboard.html`
+without opening the page. Use `--interval-minutes 60` to set the polling
+cadence, or `--no-open-dashboard` to run continuously without opening a
+browser. The API collector needs an internet connection; the historical model
+continues to use `localweather.csv`.
