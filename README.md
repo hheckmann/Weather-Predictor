@@ -16,4 +16,7 @@ By default, the script reads `localweather.csv` beside itself. Use
 `--data path\to\file.csv` to select another NOAA-style CSV with `DATE`, `PRCP`,
 `TMAX`, and `TMIN` columns. The printed forecast is for the calendar day after
 the latest complete observation in the file; update the CSV to get a current
-forecast.
+forecast. The script also opens a pastel, finance-inspired dashboard with metric
+cards, actual-vs-predicted trends, and error diagnostics. It saves the chart as
+`weather_model_performance.png`; use `--no-show` to save it without opening a
+window, or `--chart path\to\chart.png` to choose another output path.

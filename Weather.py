@@ -1,9 +1,11 @@
 import argparse
 from pathlib import Path
 
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
 import pandas as pd
 from sklearn.linear_model import Ridge
-from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 
 DATA_FILE = Path(__file__).with_name("localweather.csv")
@@ -64,6 +66,192 @@ def make_training_data(
     return pd.concat([features, target], axis=1).dropna()
 
 
+def save_evaluation_chart(
+    actual: pd.Series,
+    predictions: pd.Series,
+    output_path: Path,
+    show: bool,
+    pearson_r: float,
+    r_squared: float,
+    mae: float,
+    rmse: float,
+) -> None:
+    background = "#FFF8FC"
+    panel = "#FFFFFF"
+    border = "#F0D8E8"
+    text = "#4B3F5C"
+    muted = "#8E819A"
+    cyan = "#78C9DD"
+    amber = "#F2A9B8"
+    residuals = actual - predictions
+
+    fig = plt.figure(figsize=(16, 10), facecolor=background)
+    fig.text(
+        0.055,
+        0.955,
+        "WEATHER  /  MODEL MONITOR",
+        fontsize=22,
+        fontweight="bold",
+        color=text,
+    )
+    fig.text(
+        0.055,
+        0.922,
+        "NEXT-DAY MAXIMUM TEMPERATURE     |     CHRONOLOGICAL HOLDOUT",
+        fontsize=10,
+        color=muted,
+    )
+
+    cards = [
+        ("PEARSON R", f"{pearson_r:.3f}", "#8D78DB"),
+        ("R-SQUARED", f"{r_squared:.3f}", "#69BFA6"),
+        ("MEAN ABSOLUTE ERROR", f"{mae:.1f} F", "#E889A9"),
+        ("ROOT MEAN SQUARED ERROR", f"{rmse:.1f} F", "#E6A15C"),
+    ]
+    for x, (label, value, accent) in zip((0.055, 0.285, 0.515, 0.745), cards):
+        card = fig.add_axes([x, 0.785, 0.205, 0.105])
+        card.set_axis_off()
+        card.add_patch(
+            FancyBboxPatch(
+                (0, 0),
+                1,
+                1,
+                boxstyle="round,pad=0.02,rounding_size=0.08",
+                transform=card.transAxes,
+                facecolor=panel,
+                edgecolor=border,
+                linewidth=1,
+                zorder=0,
+            )
+        )
+        card.text(0.08, 0.72, label, fontsize=9, fontweight="bold", color=muted)
+        card.text(0.08, 0.19, value, fontsize=23, fontweight="bold", color=accent)
+
+    def style_panel(ax: plt.Axes, title: str) -> None:
+        ax.set_facecolor(panel)
+        ax.set_title(title, loc="left", fontsize=11, fontweight="bold", color=text, pad=12)
+        ax.tick_params(colors=muted, labelsize=8)
+        for spine in ax.spines.values():
+            spine.set_color(border)
+        ax.grid(color=border, linewidth=0.7, alpha=0.75)
+        ax.set_axisbelow(True)
+
+    recent_actual = actual.tail(180)
+    recent_predictions = predictions.loc[recent_actual.index]
+    trend_ax = fig.add_axes([0.055, 0.405, 0.58, 0.32])
+    style_panel(trend_ax, "HIGH TEMPERATURE  /  LAST 180 HOLDOUT DAYS")
+    trend_ax.plot(
+        recent_actual.index,
+        recent_actual,
+        color=cyan,
+        linewidth=1.7,
+        label="Actual",
+    )
+    trend_ax.plot(
+        recent_predictions.index,
+        recent_predictions,
+        color=amber,
+        linewidth=1.5,
+        label="Model",
+    )
+    trend_ax.fill_between(
+        recent_actual.index,
+        recent_actual,
+        recent_predictions,
+        color=cyan,
+        alpha=0.08,
+    )
+    trend_ax.set_ylabel("Daily high (F)", color=muted, fontsize=9)
+    trend_ax.legend(
+        loc="upper left",
+        frameon=False,
+        ncol=2,
+        labelcolor=text,
+        fontsize=8,
+    )
+
+    low = min(actual.min(), predictions.min())
+    high = max(actual.max(), predictions.max())
+    padding = max((high - low) * 0.04, 1)
+    lower_bound = low - padding
+    upper_bound = high + padding
+    scatter_ax = fig.add_axes([0.66, 0.405, 0.29, 0.32])
+    style_panel(scatter_ax, "FORECAST VS ACTUAL  /  ALL DAYS")
+    scatter_ax.scatter(
+        actual,
+        predictions,
+        s=9,
+        alpha=0.3,
+        color="#9B8AE8",
+        edgecolors="none",
+    )
+    scatter_ax.plot(
+        [lower_bound, upper_bound],
+        [lower_bound, upper_bound],
+        color="#E889A9",
+        linewidth=1.7,
+        linestyle="--",
+        label="Ideal",
+    )
+    scatter_ax.set_xlim(lower_bound, upper_bound)
+    scatter_ax.set_ylim(lower_bound, upper_bound)
+    scatter_ax.set_aspect("equal", adjustable="box")
+    scatter_ax.set_xlabel("Actual (F)", color=muted, fontsize=9)
+    scatter_ax.set_ylabel("Predicted (F)", color=muted, fontsize=9)
+    scatter_ax.legend(
+        loc="lower right",
+        frameon=False,
+        labelcolor=text,
+        fontsize=8,
+    )
+
+    histogram_ax = fig.add_axes([0.055, 0.075, 0.43, 0.245])
+    style_panel(histogram_ax, "ERROR DISTRIBUTION  /  ACTUAL - MODEL")
+    histogram_ax.hist(
+        residuals,
+        bins=36,
+        color=cyan,
+        alpha=0.72,
+        edgecolor=panel,
+    )
+    histogram_ax.axvline(
+        0, color="#9B8AE8", linewidth=1.5, linestyle="--", label="Zero error"
+    )
+    histogram_ax.axvline(
+        residuals.mean(),
+        color="#E889A9",
+        linewidth=1.5,
+        label=f"Mean {residuals.mean():+.1f} F",
+    )
+    histogram_ax.set_xlabel("Forecast error (F)", color=muted, fontsize=9)
+    histogram_ax.set_ylabel("Days", color=muted, fontsize=9)
+    histogram_ax.legend(
+        loc="upper right",
+        frameon=False,
+        labelcolor=text,
+        fontsize=8,
+    )
+
+    residual_ax = fig.add_axes([0.515, 0.075, 0.435, 0.245])
+    style_panel(residual_ax, "ROLLING FORECAST ERROR  /  30 OBSERVATIONS")
+    rolling_error = residuals.rolling(window=30, min_periods=1).mean().tail(180)
+    residual_ax.axhline(0, color="#E6A15C", linewidth=1.2, linestyle="--")
+    residual_ax.plot(rolling_error.index, rolling_error, color="#9B8AE8", linewidth=1.7)
+    residual_ax.fill_between(
+        rolling_error.index,
+        rolling_error,
+        0,
+        color="#9B8AE8",
+        alpha=0.18,
+    )
+    residual_ax.set_ylabel("Mean error (F)", color=muted, fontsize=9)
+
+    fig.savefig(output_path, dpi=180, facecolor=background)
+    if show:
+        plt.show()
+    plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Predict tomorrow's maximum temperature from local weather history."
@@ -73,6 +261,17 @@ def main() -> None:
         type=Path,
         default=DATA_FILE,
         help="Path to a NOAA-style CSV (default: localweather.csv beside this script)",
+    )
+    parser.add_argument(
+        "--chart",
+        type=Path,
+        default=Path(__file__).with_name("weather_model_performance.png"),
+        help="Where to save the holdout chart",
+    )
+    parser.add_argument(
+        "--no-show",
+        action="store_true",
+        help="Save the chart without opening a display window",
     )
     args = parser.parse_args()
 
@@ -88,8 +287,21 @@ def main() -> None:
     model = Ridge(alpha=0.1)
     model.fit(train[PREDICTORS], train["target"])
     test_predictions = model.predict(test[PREDICTORS])
+    predicted_series = pd.Series(test_predictions, index=test.index)
     mae = mean_absolute_error(test["target"], test_predictions)
     rmse = mean_squared_error(test["target"], test_predictions) ** 0.5
+    pearson_r = test["target"].corr(predicted_series)
+    r_squared = r2_score(test["target"], test_predictions)
+    save_evaluation_chart(
+        test["target"],
+        predicted_series,
+        args.chart,
+        not args.no_show,
+        pearson_r,
+        r_squared,
+        mae,
+        rmse,
+    )
 
     prediction_rows = features.dropna(subset=PREDICTORS)
     if prediction_rows.empty:
@@ -99,8 +311,11 @@ def main() -> None:
     prediction = model.predict(prediction_rows.loc[[latest_date], PREDICTORS])[0]
 
     print(f"Chronological holdout ({len(test)} days):")
+    print(f"  Pearson r: {pearson_r:.3f}")
+    print(f"  R-squared: {r_squared:.3f}")
     print(f"  Mean absolute error: {mae:.1f} F")
     print(f"  Root mean squared error: {rmse:.1f} F")
+    print(f"Chart saved to: {args.chart}")
     print(f"Latest observation: {latest_date:%Y-%m-%d}")
     print(
         f"Predicted high for {(latest_date + pd.Timedelta(days=1)):%Y-%m-%d}: "
