@@ -20,3 +20,23 @@ forecast. The script also opens a pastel, finance-inspired dashboard with metric
 cards, actual-vs-predicted trends, and error diagnostics. It saves the chart as
 `weather_model_performance.png`; use `--no-show` to save it without opening a
 window, or `--chart path\to\chart.png` to choose another output path.
+
+## Live weather.gov comparison
+
+`LiveWeather.py` polls the [weather.gov API](https://www.weather.gov/documentation/services-web-API)
+for Oakland International Airport every hour. It stores daily high/low
+summaries from hourly observations and the latest pre-day NWS forecast in
+`live_weather.sqlite3`, then compares the historical CSV model with a Ridge
+model retrained from the stored NWS forecast/observation pairs. The online
+model starts forecasting after it has 30 completed training days. Pearson r
+and R2 are reported on the same completed dates for both models.
+
+```powershell
+python LiveWeather.py
+```
+
+Keep the process running to collect hourly updates; press Ctrl+C to stop it.
+Use `python LiveWeather.py --once` to make a single API poll, or
+`--interval-minutes 60` to set the polling cadence. The API collector needs an
+internet connection; the existing historical model continues to use
+`localweather.csv`.

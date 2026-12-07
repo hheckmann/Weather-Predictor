@@ -1,0 +1,7 @@
+__pycache__/
+.env
+.env.*
+!.env.example
+live_weather.sqlite3
+live_weather.sqlite3-shm
+live_weather.sqlite3-wal
