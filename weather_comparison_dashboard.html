@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weather Model Accuracy Dashboard</title>
+  <style>
+    body { margin: 0; padding: 18px; background: #fff8fc; color: #4b3f5c;
+           font: 16px system-ui, sans-serif; }
+    img { display: block; width: min(100%, 1800px); height: auto; margin: auto; }
+    h2 { width: min(100%, 1800px); margin: 24px auto 8px; }
+  </style>
+</head>
+<body>
+  <img id="dashboard" src="weather_comparison_dashboard.png"
+       alt="Historical daily-high weather model accuracy dashboard">
+  <h2>Hourly live model - separate target and metrics</h2>
+  <img id="hourly-dashboard" src="hourly_weather_model_performance.png"
+       alt="Live hourly forecast accuracy dashboard">
+  <script>
+    const images = [
+      ["dashboard", "weather_comparison_dashboard.png"],
+      ["hourly-dashboard", "hourly_weather_model_performance.png"]
+    ];
+    setInterval(() => {
+      for (const [id, file] of images) {
+        document.getElementById(id).src = file + "?refresh=" + Date.now();
+      }
+    }, 60000);
+  </script>
+</body>
+</html>

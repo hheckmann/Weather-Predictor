@@ -14,10 +14,21 @@ from sklearn.linear_model import Ridge
 
 from LiveDashboard import (
     DASHBOARD_PAGE,
+    ForecastSnapshot,
     MIN_ONLINE_TRAINING_DAYS,
     Metrics,
     calculate_metrics,
     create_dashboard,
+    create_hourly_dashboard,
+)
+from HourlyModel import (
+    MIN_HOURLY_TRAINING_SAMPLES,
+    initialize_hourly_tables,
+    load_completed_hourly_predictions,
+    record_next_hour_forecast,
+    store_hourly_observations,
+    train_historical_hourly_model,
+    utc_hour_key,
 )
 from Weather import DATA_FILE, PREDICTORS, load_weather, make_features, make_training_data
 
@@ -96,11 +107,16 @@ def initialize_database(path: Path) -> None:
                 )
                 """
             )
+    initialize_hourly_tables(path)
 
 
 def fetch_observation_extremes(
     session: requests.Session, now_utc: datetime
-) -> dict[str, tuple[float, float]]:
+) -> tuple[
+    dict[str, tuple[float, float]],
+    dict[str, list[float]],
+    float,
+]:
     url = f"{API_BASE}/stations/{STATION_ID}/observations"
     params: dict[str, object] | None = {
         "start": (now_utc - timedelta(days=OBSERVATION_LOOKBACK_DAYS)).isoformat(),
@@ -108,6 +124,8 @@ def fetch_observation_extremes(
         "limit": 500,
     }
     daily: dict[str, tuple[float, float]] = {}
+    hourly: dict[str, list[float]] = {}
+    latest_reading: tuple[datetime, float] | None = None
     seen_urls: set[str] = set()
 
     while url:
@@ -128,14 +146,21 @@ def fetch_observation_extremes(
             )
             if timestamp.tzinfo is None:
                 raise ValueError("NWS observation timestamp is missing a timezone")
+            timestamp_utc = timestamp.astimezone(timezone.utc)
             local_date = timestamp.astimezone(LOCAL_TIMEZONE).date().isoformat()
             temperature = to_fahrenheit(value, reading["unitCode"])
             high, low = daily.get(local_date, (temperature, temperature))
             daily[local_date] = (max(high, temperature), min(low, temperature))
+            hour_start = timestamp_utc.replace(minute=0, second=0, microsecond=0)
+            hourly.setdefault(utc_hour_key(hour_start), []).append(temperature)
+            if latest_reading is None or timestamp_utc > latest_reading[0]:
+                latest_reading = (timestamp_utc, temperature)
 
         url = response.get("pagination", {}).get("next")
 
-    return daily
+    if latest_reading is None:
+        raise ValueError(f"No usable temperature observations were returned for {STATION_ID}")
+    return daily, hourly, latest_reading[1]
 
 
 def store_observations(
@@ -252,7 +277,10 @@ def run_poll(
     historical_model: Ridge,
     historical_holdout: Metrics,
     historical_date_range: str,
-) -> None:
+    historical_hourly_model: Ridge | None,
+    historical_hourly_holdout: Metrics | None,
+    historical_hourly_date_range: str | None,
+) -> tuple[Ridge, Metrics, str]:
     now_utc = datetime.now(timezone.utc)
     now_local = now_utc.astimezone(LOCAL_TIMEZONE)
     today = now_local.date()
@@ -277,8 +305,46 @@ def run_poll(
         hourly_forecast["properties"]["periods"], target_date
     )
 
-    observations = fetch_observation_extremes(session, now_utc)
+    observations, hourly_observations, latest_temperature = (
+        fetch_observation_extremes(session, now_utc)
+    )
     store_observations(database_path, observations)
+    store_hourly_observations(database_path, hourly_observations)
+    if historical_hourly_model is None:
+        (
+            historical_hourly_model,
+            hourly_holdout_actual,
+            hourly_holdout_prediction,
+            historical_hourly_date_range,
+        ) = train_historical_hourly_model(database_path, now_utc)
+        historical_hourly_holdout = calculate_metrics(
+            hourly_holdout_actual, hourly_holdout_prediction
+        )
+    if (
+        historical_hourly_model is None
+        or historical_hourly_holdout is None
+        or historical_hourly_date_range is None
+    ):
+        raise RuntimeError("Historical hourly model state is incomplete")
+
+    (
+        target_hour,
+        nws_hourly_temperature,
+        historical_hourly_prediction,
+        hourly_online_prediction,
+        hourly_training_count,
+    ) = record_next_hour_forecast(
+        database_path,
+        hourly_forecast["properties"]["periods"],
+        now_utc,
+        latest_temperature,
+        historical_hourly_model,
+    )
+    current_hour = now_utc.replace(minute=0, second=0, microsecond=0)
+    completed_hourly = load_completed_hourly_predictions(
+        database_path, current_hour
+    )
+
     api_weather = load_api_weather(database_path)
     origin_date = pd.Timestamp(today)
     if origin_date not in api_weather.index:
@@ -369,13 +435,46 @@ def run_poll(
     )
     completed = load_completed_predictions(database_path, today)
     print_comparison(completed, len(online_training))
+    latest_forecast: ForecastSnapshot = {
+        "target_date": target_date.isoformat(),
+        "nws_high": nws_high,
+        "historical_prediction": historical_prediction,
+        "online_prediction": online_prediction,
+    }
     _, dashboard_page = create_dashboard(
         historical_holdout,
         historical_date_range,
+        latest_forecast,
         completed,
         len(online_training),
     )
+    create_hourly_dashboard(
+        completed_hourly,
+        hourly_training_count,
+        historical_hourly_holdout,
+        historical_hourly_date_range,
+        target_hour,
+        nws_hourly_temperature,
+        historical_hourly_prediction,
+        hourly_online_prediction,
+    )
+    hourly_prediction_text = (
+        f"{hourly_online_prediction:.1f} F"
+        if hourly_online_prediction is not None
+        else "warming up"
+    )
+    print(
+        f"Next hourly target {target_hour.astimezone(LOCAL_TIMEZONE):%H:%M %Z}: "
+        f"NWS {nws_hourly_temperature:.1f} F, historical ML "
+        f"{historical_hourly_prediction:.1f} F, online ML {hourly_prediction_text} "
+        f"({hourly_training_count}/{MIN_HOURLY_TRAINING_SAMPLES} training pairs)"
+    )
     print(f"Dashboard refreshed: {dashboard_page}")
+    return (
+        historical_hourly_model,
+        historical_hourly_holdout,
+        historical_hourly_date_range,
+    )
 
 
 def train_historical_model(
@@ -454,6 +553,9 @@ def main() -> None:
         historical_date_range,
     ) = train_historical_model(args.history)
     dashboard_opened = False
+    historical_hourly_model: Ridge | None = None
+    historical_hourly_holdout: Metrics | None = None
+    historical_hourly_date_range: str | None = None
     with requests.Session() as session:
         session.headers.update(
             {
@@ -466,13 +568,20 @@ def main() -> None:
         )
         while True:
             try:
-                run_poll(
+                (
+                    historical_hourly_model,
+                    historical_hourly_holdout,
+                    historical_hourly_date_range,
+                ) = run_poll(
                     session,
                     args.database,
                     historical_weather,
                     historical_model,
                     historical_holdout,
                     historical_date_range,
+                    historical_hourly_model,
+                    historical_hourly_holdout,
+                    historical_hourly_date_range,
                 )
                 if (
                     not args.once

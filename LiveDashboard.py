@@ -1,16 +1,24 @@
+from datetime import datetime
 from pathlib import Path
 from typing import TypedDict
+from zoneinfo import ZoneInfo
 
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
+from HourlyModel import MIN_HOURLY_TRAINING_SAMPLES
+
 
 DASHBOARD_IMAGE = Path(__file__).with_name("weather_comparison_dashboard.png")
+DASHBOARD_HOURLY_IMAGE = Path(__file__).with_name(
+    "hourly_weather_model_performance.png"
+)
 DASHBOARD_PAGE = Path(__file__).with_name("weather_comparison_dashboard.html")
 MIN_METRIC_SAMPLE = 2
 MIN_ONLINE_TRAINING_DAYS = 30
+LOCAL_TIMEZONE = ZoneInfo("America/Los_Angeles")
 
 
 class Metrics(TypedDict):
@@ -19,6 +27,245 @@ class Metrics(TypedDict):
     r2: float | None
     mae: float | None
     rmse: float | None
+
+
+class ForecastSnapshot(TypedDict):
+    target_date: str
+    nws_high: float
+    historical_prediction: float
+    online_prediction: float | None
+
+
+def create_hourly_dashboard(
+    completed: pd.DataFrame,
+    training_count: int,
+    historical_holdout: Metrics,
+    historical_date_range: str,
+    target_hour: datetime,
+    nws_temperature: float,
+    historical_prediction: float,
+    online_prediction: float | None,
+) -> Path:
+    paired = completed.dropna(
+        subset=[
+            "actual_temperature",
+            "historical_prediction",
+            "nws_forecast_temperature",
+        ]
+    ).copy()
+    scored = paired.dropna(subset=["online_prediction"])
+    if not scored.empty:
+        historical_metrics = calculate_metrics(
+            scored["actual_temperature"], scored["historical_prediction"]
+        )
+        online_metrics = calculate_metrics(
+            scored["actual_temperature"], scored["online_prediction"]
+        )
+        scored_hours = pd.to_datetime(
+            scored["target_hour"], utc=True
+        ).dt.tz_convert(LOCAL_TIMEZONE)
+        historical_subtitle = (
+            f"Same {len(scored)} target hours | "
+            f"{scored_hours.iloc[0]:%b %d %H:%M} to "
+            f"{scored_hours.iloc[-1]:%b %d %H:%M}"
+        )
+    else:
+        historical_metrics = historical_holdout
+        online_metrics = None
+        historical_subtitle = (
+            f"Recent NWS observation holdout | {historical_holdout['n']} hours | "
+            f"{historical_date_range}"
+        )
+
+    target_local = target_hour.astimezone(LOCAL_TIMEZONE)
+    latest_online = (
+        f"{online_prediction:.1f} F" if online_prediction is not None else "training"
+    )
+    current_summary = (
+        f"Next {target_local:%b %d %H:%M} | NWS {nws_temperature:.1f} F | "
+        f"Historical {historical_prediction:.1f} F | Online {latest_online}"
+    )
+
+    background = "#FFF8FC"
+    fig = plt.figure(figsize=(16, 10), facecolor=background)
+    fig.text(
+        0.055,
+        0.955,
+        "HISTORICAL HOURLY VS LIVE-UPDATING MODEL",
+        fontsize=20,
+        fontweight="bold",
+        color="#4B3F5C",
+    )
+    fig.text(
+        0.055,
+        0.922,
+        "HOURLY TEMPERATURE  |  SEPARATE FROM DAILY-HIGH METRICS",
+        fontsize=10,
+        color="#8E819A",
+    )
+    fig.text(
+        0.945,
+        0.955,
+        f"LIVE TRAINING  {training_count}/{MIN_HOURLY_TRAINING_SAMPLES} PAIRS",
+        fontsize=9,
+        fontweight="bold",
+        color="#69A992",
+        ha="right",
+    )
+
+    if training_count < MIN_HOURLY_TRAINING_SAMPLES:
+        online_status = (
+            f"Training from completed hourly pairs: {training_count}/"
+            f"{MIN_HOURLY_TRAINING_SAMPLES}."
+        )
+    elif online_metrics is None:
+        online_status = "Online model is ready; waiting for its forecast hour to mature."
+    else:
+        online_status = None
+    _metric_card(
+        fig,
+        [0.055, 0.68, 0.43, 0.20],
+        "HISTORICAL HOURLY RIDGE",
+        historical_subtitle,
+        historical_metrics,
+        "#8D78DB",
+    )
+    _metric_card(
+        fig,
+        [0.515, 0.68, 0.43, 0.20],
+        "NWS-UPDATING HOURLY RIDGE",
+        current_summary,
+        online_metrics,
+        "#69A992",
+        online_status,
+    )
+
+    trend_ax = fig.add_axes([0.055, 0.36, 0.89, 0.25])
+    _style_plot(trend_ax, "MATCHED HOURLY TEMPERATURE | ACTUAL VS BOTH MODELS")
+    if paired.empty:
+        trend_ax.text(
+            0.5,
+            0.5,
+            "Live comparison starts when forecast hours have observed temperatures.",
+            ha="center",
+            va="center",
+            transform=trend_ax.transAxes,
+            color="#8E819A",
+            fontsize=11,
+        )
+        _style_empty_plot(trend_ax)
+    else:
+        recent = paired.tail(48)
+        dates = pd.to_datetime(recent["target_hour"], utc=True).dt.tz_convert(
+            LOCAL_TIMEZONE
+        )
+        trend_ax.plot(
+            dates,
+            recent["actual_temperature"],
+            color="#4B3F5C",
+            linewidth=1.8,
+            label="Observed temperature",
+        )
+        trend_ax.plot(
+            dates,
+            recent["historical_prediction"],
+            color="#8D78DB",
+            linewidth=1.5,
+            label="Historical hourly Ridge",
+        )
+        trend_ax.plot(
+            dates,
+            recent["online_prediction"],
+            color="#E889A9",
+            linewidth=1.5,
+            label="NWS-updating Ridge",
+        )
+        trend_ax.plot(
+            dates,
+            recent["nws_forecast_temperature"],
+            color="#69A992",
+            linewidth=1.2,
+            linestyle="--",
+            label="Raw NWS forecast",
+        )
+        trend_ax.set_ylabel("Temperature (F)", color="#8E819A", fontsize=9)
+        trend_ax.legend(
+            loc="upper left",
+            frameon=False,
+            ncol=4,
+            labelcolor="#4B3F5C",
+            fontsize=8,
+        )
+
+    error_ax = fig.add_axes([0.055, 0.07, 0.89, 0.22])
+    _style_plot(error_ax, "6-HOUR ROLLING ABSOLUTE ERROR | SAME TARGET HOURS")
+    if paired.empty:
+        error_ax.text(
+            0.5,
+            0.5,
+            "Error trends will appear as hourly forecasts mature.",
+            ha="center",
+            va="center",
+            transform=error_ax.transAxes,
+            color="#8E819A",
+            fontsize=11,
+        )
+        _style_empty_plot(error_ax)
+    else:
+        error_samples = scored.tail(48) if not scored.empty else paired.tail(48)
+        dates = pd.to_datetime(error_samples["target_hour"], utc=True).dt.tz_convert(
+            LOCAL_TIMEZONE
+        )
+        historical_error = (
+            (
+                error_samples["actual_temperature"]
+                - error_samples["historical_prediction"]
+            )
+            .abs()
+            .rolling(window=6, min_periods=1)
+            .mean()
+        )
+        error_ax.plot(
+            dates,
+            historical_error,
+            color="#8D78DB",
+            linewidth=1.6,
+            label="Historical hourly Ridge",
+        )
+        if not scored.empty:
+            online_error = (
+                (error_samples["actual_temperature"] - error_samples["online_prediction"])
+                .abs()
+                .rolling(window=6, min_periods=1)
+                .mean()
+            )
+            error_ax.plot(
+                dates,
+                online_error,
+                color="#E889A9",
+                linewidth=1.6,
+                label="NWS-updating Ridge",
+            )
+        error_ax.set_ylabel("Mean absolute error (F)", color="#8E819A", fontsize=9)
+        error_ax.legend(
+            loc="upper left",
+            frameon=False,
+            ncol=2,
+            labelcolor="#4B3F5C",
+            fontsize=8,
+        )
+
+    fig.text(
+        0.055,
+        0.025,
+        "Both model metrics use the same completed hourly targets. Adjacent hours are correlated; treat short-window scores as a pilot.",
+        fontsize=8,
+        color="#8E819A",
+    )
+    fig.savefig(DASHBOARD_HOURLY_IMAGE, dpi=180, facecolor=background)
+    plt.close(fig)
+    write_dashboard_page()
+    return DASHBOARD_HOURLY_IMAGE
 
 
 def calculate_metrics(
@@ -47,7 +294,7 @@ def calculate_metrics(
 
 def metric_text(value: float | int | None, suffix: str = "") -> str:
     if value is None:
-        return "Need more days"
+        return "Need more samples"
     if isinstance(value, int):
         return f"{value}{suffix}"
     return f"{value:.3f}{suffix}" if not suffix else f"{value:.1f}{suffix}"
@@ -81,11 +328,17 @@ def _metric_card(
     ax.text(0.045, 0.68, subtitle, fontsize=9, color="#8E819A")
 
     if metrics is None:
-        ax.text(0.045, 0.40, status or "Collecting live forecast/observation pairs", fontsize=11, color="#4B3F5C")
+        ax.text(
+            0.045,
+            0.40,
+            status or "Collecting live forecast/observation pairs",
+            fontsize=11,
+            color="#4B3F5C",
+        )
         ax.text(
             0.045,
             0.20,
-            "Pearson r and R-squared appear after matched days are collected.",
+            "Pearson r and R-squared appear after enough matched samples.",
             fontsize=9,
             color="#8E819A",
         )
@@ -107,7 +360,14 @@ def _metric_card(
 
 def _style_plot(ax: plt.Axes, title: str) -> None:
     ax.set_facecolor("#FFFFFF")
-    ax.set_title(title, loc="left", fontsize=11, fontweight="bold", color="#4B3F5C", pad=10)
+    ax.set_title(
+        title,
+        loc="left",
+        fontsize=11,
+        fontweight="bold",
+        color="#4B3F5C",
+        pad=10,
+    )
     ax.tick_params(colors="#8E819A", labelsize=8)
     for spine in ax.spines.values():
         spine.set_color("#F0D8E8")
@@ -118,9 +378,22 @@ def _style_plot(ax: plt.Axes, title: str) -> None:
 def create_dashboard(
     historical_holdout: Metrics,
     historical_date_range: str,
+    latest_forecast: ForecastSnapshot,
     completed: pd.DataFrame,
     training_count: int,
 ) -> tuple[Path, Path]:
+    online_forecast = (
+        f"{latest_forecast['online_prediction']:.1f} F"
+        if latest_forecast["online_prediction"] is not None
+        else "warming up"
+    )
+    forecast_summary = (
+        f"Next {latest_forecast['target_date']} | "
+        f"NWS {latest_forecast['nws_high']:.1f} F | "
+        f"Historical {latest_forecast['historical_prediction']:.1f} F | "
+        f"Live ML {online_forecast}"
+    )
+
     shared = completed.dropna(
         subset=["actual_high", "historical_prediction", "online_prediction"]
     ).copy()
@@ -138,7 +411,7 @@ def create_dashboard(
         historical_title = "HISTORICAL ML | LIVE MATCHED DAYS"
         online_title = "NWS-UPDATING ML | SAME DAYS"
         historical_subtitle = date_range
-        online_subtitle = date_range
+        online_subtitle = forecast_summary
     else:
         historical_live_metrics = historical_holdout
         online_live_metrics = None
@@ -148,7 +421,7 @@ def create_dashboard(
             f"Fixed chronological holdout | {historical_holdout['n']} days | "
             f"{historical_date_range}"
         )
-        online_subtitle = "Forecast-vs-observation model | Oakland airport (KOAK)"
+        online_subtitle = forecast_summary
 
     background = "#FFF8FC"
     fig = plt.figure(figsize=(16, 10), facecolor=background)
@@ -170,7 +443,7 @@ def create_dashboard(
     fig.text(
         0.945,
         0.955,
-        f"LIVE TRAINING  {training_count}/{MIN_ONLINE_TRAINING_DAYS} DAYS",
+        f"DAILY ONLINE TRAINING  {training_count}/{MIN_ONLINE_TRAINING_DAYS} DAYS",
         fontsize=9,
         fontweight="bold",
         color="#69A992",
@@ -178,10 +451,10 @@ def create_dashboard(
     )
 
     status = (
-        f"Online model warming up: {training_count}/{MIN_ONLINE_TRAINING_DAYS} "
-        "completed NWS training days."
+        f"Daily online model warming up: {training_count}/"
+        f"{MIN_ONLINE_TRAINING_DAYS} completed NWS training days."
         if training_count < MIN_ONLINE_TRAINING_DAYS
-        else "Online model is trained; waiting for completed forecasts to score."
+        else "Daily online model is trained; waiting for forecasts to score."
     )
     _metric_card(
         fig,
@@ -214,6 +487,7 @@ def create_dashboard(
             color="#8E819A",
             fontsize=11,
         )
+        _style_empty_plot(forecast_ax)
     else:
         recent = shared.tail(90)
         dates = pd.to_datetime(recent["target_date"])
@@ -247,8 +521,21 @@ def create_dashboard(
             fontsize=8,
         )
 
-        error_ax = fig.add_axes([0.055, 0.07, 0.89, 0.22])
-        _style_plot(error_ax, "7-DAY ROLLING ABSOLUTE ERROR | LOWER IS BETTER")
+    error_ax = fig.add_axes([0.055, 0.07, 0.89, 0.22])
+    _style_plot(error_ax, "7-DAY ROLLING ABSOLUTE ERROR | LOWER IS BETTER")
+    if shared.empty:
+        error_ax.text(
+            0.5,
+            0.5,
+            "Error trends will appear after both models have completed forecasts.",
+            ha="center",
+            va="center",
+            transform=error_ax.transAxes,
+            color="#8E819A",
+            fontsize=11,
+        )
+        _style_empty_plot(error_ax)
+    else:
         historical_error = (
             (shared["actual_high"] - shared["historical_prediction"])
             .abs()
@@ -290,6 +577,14 @@ def create_dashboard(
     return DASHBOARD_IMAGE, DASHBOARD_PAGE
 
 
+def _style_empty_plot(ax: plt.Axes) -> None:
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.grid(False)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+
 def write_dashboard_page() -> None:
     page = """<!doctype html>
 <html lang="en">
@@ -301,15 +596,24 @@ def write_dashboard_page() -> None:
     body { margin: 0; padding: 18px; background: #fff8fc; color: #4b3f5c;
            font: 16px system-ui, sans-serif; }
     img { display: block; width: min(100%, 1800px); height: auto; margin: auto; }
+    h2 { width: min(100%, 1800px); margin: 24px auto 8px; }
   </style>
 </head>
 <body>
   <img id="dashboard" src="weather_comparison_dashboard.png"
-       alt="Historical and live weather model accuracy dashboard">
+       alt="Historical daily-high weather model accuracy dashboard">
+  <h2>Hourly live model - separate target and metrics</h2>
+  <img id="hourly-dashboard" src="hourly_weather_model_performance.png"
+       alt="Live hourly forecast accuracy dashboard">
   <script>
-    const dashboard = document.getElementById("dashboard");
+    const images = [
+      ["dashboard", "weather_comparison_dashboard.png"],
+      ["hourly-dashboard", "hourly_weather_model_performance.png"]
+    ];
     setInterval(() => {
-      dashboard.src = "weather_comparison_dashboard.png?refresh=" + Date.now();
+      for (const [id, file] of images) {
+        document.getElementById(id).src = file + "?refresh=" + Date.now();
+      }
     }, 60000);
   </script>
 </body>
