@@ -45,6 +45,7 @@ def create_hourly_dashboard(
     nws_temperature: float,
     historical_prediction: float,
     online_prediction: float | None,
+    next_poll_at: datetime | None,
 ) -> Path:
     paired = completed.dropna(
         subset=[
@@ -82,8 +83,13 @@ def create_hourly_dashboard(
         f"{online_prediction:.1f} F" if online_prediction is not None else "training"
     )
     current_summary = (
-        f"Next {target_local:%b %d %H:%M} | NWS {nws_temperature:.1f} F | "
+        f"Target {target_local:%b %d %H:%M %Z} | NWS {nws_temperature:.1f} F | "
         f"Historical {historical_prediction:.1f} F | Online {latest_online}"
+    )
+    next_poll_text = (
+        f"NEXT POLL {next_poll_at.astimezone(LOCAL_TIMEZONE):%b %d, %Y %I:%M %p %Z}"
+        if next_poll_at is not None
+        else "NEXT POLL NOT SCHEDULED (--once)"
     )
 
     background = "#FFF8FC"
@@ -102,6 +108,15 @@ def create_hourly_dashboard(
         "HOURLY TEMPERATURE  |  SEPARATE FROM DAILY-HIGH METRICS",
         fontsize=10,
         color="#8E819A",
+    )
+    fig.text(
+        0.945,
+        0.922,
+        next_poll_text,
+        fontsize=9,
+        fontweight="bold",
+        color="#69A992",
+        ha="right",
     )
     fig.text(
         0.945,

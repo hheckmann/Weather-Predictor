@@ -58,8 +58,11 @@ pairs before it begins forecasting, and hourly comparison scores appear after
 those forecasts also mature. Keep this process running without restarting so
 the historical hourly baseline stays fixed for the collection window. The page
 reloads both chart images every minute, and they are regenerated after each
-successful API poll. Daily-high and hourly results are shown in separate
-sections. Press Ctrl+C to stop collection.
+successful API poll. The hourly dashboard shows the scheduled next poll date
+and time in Oakland local time; `--once` runs show that no further poll is
+scheduled. The configured interval is measured between poll starts. Daily-high
+and hourly results are shown in separate sections. Press Ctrl+C to stop
+collection.
 
 Use `python LiveWeather.py --once` to make a single API poll and generate
 `weather_comparison_dashboard.png`, `hourly_weather_model_performance.png`,

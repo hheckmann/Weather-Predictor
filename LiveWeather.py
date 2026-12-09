@@ -280,6 +280,7 @@ def run_poll(
     historical_hourly_model: Ridge | None,
     historical_hourly_holdout: Metrics | None,
     historical_hourly_date_range: str | None,
+    next_poll_at: datetime | None,
 ) -> tuple[Ridge, Metrics, str]:
     now_utc = datetime.now(timezone.utc)
     now_local = now_utc.astimezone(LOCAL_TIMEZONE)
@@ -457,6 +458,7 @@ def run_poll(
         nws_hourly_temperature,
         historical_hourly_prediction,
         hourly_online_prediction,
+        next_poll_at,
     )
     hourly_prediction_text = (
         f"{hourly_online_prediction:.1f} F"
@@ -567,6 +569,12 @@ def main() -> None:
             }
         )
         while True:
+            next_poll_at = (
+                None
+                if args.once
+                else datetime.now(timezone.utc)
+                + timedelta(minutes=args.interval_minutes)
+            )
             try:
                 (
                     historical_hourly_model,
@@ -582,6 +590,7 @@ def main() -> None:
                     historical_hourly_model,
                     historical_hourly_holdout,
                     historical_hourly_date_range,
+                    next_poll_at,
                 )
                 if (
                     not args.once
@@ -602,7 +611,13 @@ def main() -> None:
                 )
             if args.once:
                 break
-            time.sleep(args.interval_minutes * 60)
+            if next_poll_at is None:
+                raise RuntimeError("Continuous polling requires a next-poll time")
+            remaining_seconds = (
+                next_poll_at - datetime.now(timezone.utc)
+            ).total_seconds()
+            if remaining_seconds > 0:
+                time.sleep(remaining_seconds)
 
 
 if __name__ == "__main__":
