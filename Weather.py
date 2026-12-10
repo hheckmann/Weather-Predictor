@@ -66,6 +66,55 @@ def make_training_data(
     return pd.concat([features, target], axis=1).dropna()
 
 
+def parse_month(value: str) -> tuple[int, int]:
+    parts = value.split("-")
+    if (
+        len(parts) != 2
+        or len(parts[0]) != 4
+        or len(parts[1]) != 2
+        or not parts[0].isdigit()
+        or not parts[1].isdigit()
+    ):
+        raise argparse.ArgumentTypeError("Month must use YYYY-MM format.")
+    year, month = int(parts[0]), int(parts[1])
+    if month < 1 or month > 12:
+        raise argparse.ArgumentTypeError("Month must be between 01 and 12.")
+    return year, month
+
+
+def make_month_backtest_predictions(
+    weather: pd.DataFrame, year: int, month: int
+) -> tuple[pd.Series, pd.Series, pd.Timestamp]:
+    month_start = pd.Timestamp(year=year, month=month, day=1)
+    next_month = month_start + pd.offsets.MonthBegin(1)
+    training_data = make_training_data(weather, make_features(weather))
+    target_dates = training_data.index + pd.Timedelta(days=1)
+    train_mask = target_dates < month_start
+    test_mask = (target_dates >= month_start) & (target_dates < next_month)
+    train = training_data.loc[train_mask]
+    test = training_data.loc[test_mask]
+
+    if train.empty:
+        raise ValueError(f"No training targets are available before {month_start:%Y-%m}.")
+    if test.empty:
+        raise ValueError(
+            f"No consecutive daily observations are available to evaluate "
+            f"{month_start:%Y-%m}."
+        )
+
+    model = Ridge(alpha=0.1)
+    model.fit(train[PREDICTORS], train["target"])
+    target_index = pd.DatetimeIndex(target_dates[test_mask], name="DATE")
+    actual = pd.Series(test["target"].to_numpy(), index=target_index, name="actual")
+    predictions = pd.Series(
+        model.predict(test[PREDICTORS]),
+        index=target_index,
+        name="prediction",
+    )
+    last_training_target = target_dates[train_mask].max()
+    return actual, predictions, last_training_target
+
+
 def save_evaluation_chart(
     actual: pd.Series,
     predictions: pd.Series,
@@ -273,9 +322,56 @@ def main() -> None:
         action="store_true",
         help="Save the chart without opening a display window",
     )
+    parser.add_argument(
+        "--backtest-month",
+        type=parse_month,
+        metavar="YYYY-MM",
+        help=(
+            "Backtest daily highs for one month using only earlier CSV targets "
+            "(for example, 2026-11)"
+        ),
+    )
     args = parser.parse_args()
 
     weather = load_weather(args.data)
+    if args.backtest_month is not None:
+        year, month = args.backtest_month
+        actual, predictions, last_training_target = make_month_backtest_predictions(
+            weather, year, month
+        )
+        mae = mean_absolute_error(actual, predictions)
+        rmse = mean_squared_error(actual, predictions) ** 0.5
+        pearson_r = actual.corr(predictions)
+        r_squared = r2_score(actual, predictions)
+        save_evaluation_chart(
+            actual,
+            predictions,
+            args.chart,
+            not args.no_show,
+            pearson_r,
+            r_squared,
+            mae,
+            rmse,
+        )
+
+        print(
+            f"Historical-only daily-high backtest ({len(actual)} available "
+            f"target days, {year:04d}-{month:02d}):"
+        )
+        print(f"  Training targets through: {last_training_target:%Y-%m-%d}")
+        for target_date in actual.index:
+            error = predictions.loc[target_date] - actual.loc[target_date]
+            print(
+                f"  {target_date:%Y-%m-%d}: predicted "
+                f"{predictions.loc[target_date]:.1f} F, "
+                f"actual {actual.loc[target_date]:.1f} F, "
+                f"error {error:+.1f} F"
+            )
+        print(f"  Mean absolute error: {mae:.1f} F")
+        print(f"  Root mean squared error: {rmse:.1f} F")
+        print(f"Chart saved to: {args.chart}")
+        return
+
     features = make_features(weather)
     training_data = make_training_data(weather, features)
     split = int(len(training_data) * 0.8)

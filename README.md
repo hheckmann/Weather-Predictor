@@ -21,6 +21,20 @@ cards, actual-vs-predicted trends, and error diagnostics. It saves the chart as
 `weather_model_performance.png`; use `--no-show` to save it without opening a
 window, or `--chart path\to\chart.png` to choose another output path.
 
+To evaluate the historical-CSV model on a specific month, use
+`--backtest-month YYYY-MM`. For example:
+
+```powershell
+python Weather.py --backtest-month 2026-11 --no-show
+```
+
+This trains using target dates before the requested month, then predicts each
+available next-day high in that month from the preceding day's CSV observations.
+It reports per-day predictions and errors plus MAE and RMSE, and saves the chart
+to `weather_model_performance.png`. Only consecutive dates with observed target
+highs can be scored, so an incomplete month produces a partial backtest. This
+mode uses the CSV only; it does not fetch or compare live weather.gov forecasts.
+
 ## Live weather.gov comparison
 
 `LiveWeather.py` polls the [weather.gov API](https://www.weather.gov/documentation/services-web-API)
